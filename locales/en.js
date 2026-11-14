@@ -100,6 +100,7 @@ export default {
   seriesCancelled: "To avoid a meeting without a room, the whole series was cancelled. Please choose a time or room that is free on every date.",
   rollbackFailed: r => `Warning: automatic cancellation failed (${r}). Please check and delete the meeting manually.`,
   unknownAddresses: l => `These addresses were not found in Exchange: ${l}\n\nCorrect the email (or find it with search_user) and try again. Nothing was booked.`,
+  availabilityUnknown: l => `Free/busy could not be read for: ${l}\n\nThey are not treated as free. Check the address (search_user) or try again. Nothing was booked or changed.`,
   seriesConflict: (c, n, h) => `This recurring meeting was not booked because the room or an attendee is busy at ${h} on ${c} of ${n} dates`,
   seriesConflictHint: "To book the series, choose a time or day that is free on every date.",
   seriesBooked: (s, n) => `Recurring meeting "${s}" booked! (${n} meetings)`,

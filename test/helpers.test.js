@@ -56,3 +56,20 @@ test("a preview can be used once, by the same user, for the same request, in the
   clock += 600001;
   assert.equal(store.consume("ali@example.com", "send_email", req), false, "expired");
 });
+
+test("parseFreeBusy never reports an unreadable mailbox as free", async () => {
+  const { parseFreeBusy } = await import("../helpers.js");
+  const event = (s, e, type = "Busy") => `<CalendarEvent><StartTime>${s}</StartTime><EndTime>${e}</EndTime><BusyType>${type}</BusyType></CalendarEvent>`;
+  const okBlock = events => `<FreeBusyResponse><ResponseMessage ResponseClass="Success"/><FreeBusyView><CalendarEventArray>${events}</CalendarEventArray></FreeBusyView></FreeBusyResponse>`;
+  const errBlock = `<FreeBusyResponse><ResponseMessage ResponseClass="Error"><MessageText>Unable to resolve e-mail address.</MessageText></ResponseMessage><FreeBusyView/></FreeBusyResponse>`;
+  const emails = ["ali@example.com", "ghost@example.com", "sara@example.com"];
+  const r = parseFreeBusy(okBlock(event("2026-11-14T10:00:00", "2026-11-14T11:00:00")) + errBlock + okBlock(event("2026-11-14T09:00:00", "2026-11-14T09:30:00", "Free")), emails);
+  assert.deepEqual(r.unknown, ["ghost@example.com"]);
+  assert.equal(r.busy["ali@example.com"].length, 1);
+  assert.deepEqual(r.busy["sara@example.com"], [], "a Free entry is not busy");
+  // the error in the middle did not shift sara's data onto ghost
+  assert.deepEqual(r.busy["ghost@example.com"], []);
+  // fewer answers than mailboxes: the ones without an answer are unknown, not free
+  const short = parseFreeBusy(`<FreeBusyView>${event("2026-11-14T10:00:00", "2026-11-14T11:00:00")}</FreeBusyView>`, emails);
+  assert.deepEqual(short.unknown, ["ghost@example.com", "sara@example.com"]);
+});

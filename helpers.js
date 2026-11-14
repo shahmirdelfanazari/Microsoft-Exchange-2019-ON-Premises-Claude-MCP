@@ -20,6 +20,43 @@ export function assertEwsSuccess(resp, action) {
   throw new Error(`${action} failed: ${text || code || "Exchange returned an error"}${text && code ? ` (${code})` : ""}`);
 }
 
+// Parses a GetUserAvailability response: busy slots per requested mailbox, plus the mailboxes whose
+// free/busy could not be read. One <FreeBusyResponse> per mailbox, in request order, so a mailbox
+// Exchange cannot resolve cannot shift the others' data. Unknown mailboxes get an empty list here;
+// the caller must not treat that as "free".
+export function parseFreeBusy(response, emails) {
+  const parseEvents = (block) => {
+    const busySlots = [];
+    const eventRegex = /<(?:[^:>]+:)?CalendarEvent>([\s\S]*?)<\/(?:[^:>]+:)?CalendarEvent>/g;
+    let em;
+    while ((em = eventRegex.exec(block)) !== null) {
+      const ev = em[1];
+      const start = (ev.match(/<(?:[^:>]+:)?StartTime>([^<]+)</) || [])[1];
+      const end = (ev.match(/<(?:[^:>]+:)?EndTime>([^<]+)</) || [])[1];
+      const status = (ev.match(/<(?:[^:>]+:)?BusyType>([^<]+)</) || [])[1];
+      if (start && end && status !== "Free") busySlots.push({ start, end, status });
+    }
+    return busySlots;
+  };
+  const busy = {}, unknown = [];
+  const blocks = [...response.matchAll(/<(?:[^:>]+:)?FreeBusyResponse>([\s\S]*?)<\/(?:[^:>]+:)?FreeBusyResponse>/g)].map(m => m[1]);
+  if (blocks.length === emails.length) {
+    blocks.forEach((block, i) => {
+      const failed = (block.match(/ResponseClass="([^"]+)"/) || [])[1] === "Error";
+      if (failed) unknown.push(emails[i]);
+      busy[emails[i]] = failed ? [] : parseEvents(block);
+    });
+  } else {
+    // Unexpected response shape: positional FreeBusyView parsing; a mailbox without a view is unknown
+    const views = [...response.matchAll(/<(?:[^:>]+:)?FreeBusyView>([\s\S]*?)<\/(?:[^:>]+:)?FreeBusyView>/g)].map(m => m[1]);
+    emails.forEach((email, i) => {
+      if (i < views.length) busy[email] = parseEvents(views[i]);
+      else { busy[email] = []; unknown.push(email); }
+    });
+  }
+  return { busy, unknown };
+}
+
 // http(s)/ldap(s) URLs carry the service account's credentials: only the TLS schemes are accepted.
 export function requireScheme(url, scheme, name) {
   if (!String(url).toLowerCase().startsWith(scheme + "://")) throw new Error(`${name} must start with ${scheme}:// (got ${String(url).split("://")[0]}://)`);

@@ -16,7 +16,7 @@ import {
   ROOMS, RESTRICTED_ROOMS, EXCLUDED_ROOMS, ROOM_SIZE_GUIDE
 } from "./config.js";
 import { T } from "./i18n.js";
-import { xmlEscape, ldapEscape, assertEwsSuccess, isWorkDay, isOpenDay, createPreviewStore } from "./helpers.js";
+import { xmlEscape, ldapEscape, assertEwsSuccess, parseFreeBusy, isWorkDay, isOpenDay, createPreviewStore } from "./helpers.js";
 
 // ─── Iran Timezone Helpers ───────────────────────────────────────────────────
 function nowIran()
@@ -352,7 +352,7 @@ function validateRoomEmail(roomEmail) {
 }
 
 // ─── EWS: Get Availability ────────────────────────────────────────────────────
-async function getAvailability(emails, startDate, endDate) {
+async function getAvailability(emails, startDate, endDate, { allowUnknown = false } = {}) {
   const attendees = emails.map(e =>
     `<t:MailboxData><t:Email><t:Address>${xmlEscape(e)}</t:Address></t:Email><t:AttendeeType>Required</t:AttendeeType></t:MailboxData>`
   ).join("");
@@ -383,36 +383,11 @@ async function getAvailability(emails, startDate, endDate) {
 
   const response = await ewsRequest(SVC_USERNAME, SVC_PASSWORD, xml);
 
-  // Parse busy times per mailbox. Walk one <FreeBusyResponse> per requested mailbox (same order as the
-  // request) so a mailbox Exchange cannot resolve (e.g. a mistyped address) cannot shift the others' data.
-  const parseEvents = (block) => {
-    const busySlots = [];
-    const eventRegex = /<(?:[^:>]+:)?CalendarEvent>([\s\S]*?)<\/(?:[^:>]+:)?CalendarEvent>/g;
-    let em;
-    while ((em = eventRegex.exec(block)) !== null) {
-      const ev = em[1];
-      const start = (ev.match(/<(?:[^:>]+:)?StartTime>([^<]+)</) || [])[1];
-      const end = (ev.match(/<(?:[^:>]+:)?EndTime>([^<]+)</) || [])[1];
-      const status = (ev.match(/<(?:[^:>]+:)?BusyType>([^<]+)</) || [])[1];
-      if (start && end && status !== "Free") busySlots.push({ start, end, status });
-    }
-    return busySlots;
-  };
-  const results = {};
-  const errors = [];
-  const respBlocks = [...response.matchAll(/<(?:[^:>]+:)?FreeBusyResponse>([\s\S]*?)<\/(?:[^:>]+:)?FreeBusyResponse>/g)].map(m => m[1]);
-  if (respBlocks.length === emails.length) {
-    respBlocks.forEach((block, i) => {
-      const cls = (block.match(/ResponseClass="([^"]+)"/) || [])[1];
-      if (cls === "Error") errors.push(emails[i]);
-      results[emails[i]] = cls === "Error" ? [] : parseEvents(block);
-    });
-  } else {
-    // Unexpected response shape — fall back to the previous positional FreeBusyView parsing
-    const views = [...response.matchAll(/<(?:[^:>]+:)?FreeBusyView>([\s\S]*?)<\/(?:[^:>]+:)?FreeBusyView>/g)].map(m => m[1]);
-    views.forEach((block, i) => { if (i < emails.length) results[emails[i]] = parseEvents(block); });
-  }
-  // Addresses Exchange could not resolve. Non-enumerable, so Object.keys(results) is unchanged for all callers.
+  const { busy: results, unknown: errors } = parseFreeBusy(response, emails);
+  // Fail closed: a mailbox whose free/busy could not be read (unknown address, no permission, an
+  // Exchange error) must never count as free. Callers that report these themselves pass allowUnknown.
+  if (errors.length && !allowUnknown) throw new Error(T.availabilityUnknown(errors.join(T.listSep)));
+  // Non-enumerable, so Object.keys(results) is unchanged for all callers.
   Object.defineProperty(results, "__errors", { value: errors, enumerable: false });
   return results;
 }
@@ -548,7 +523,7 @@ async function checkRecurringAvailability(checkEmails, startTime, endTime, occur
     const batch = occurrenceDates.slice(i, j + 1);
     let avail = null;
     try {
-      avail = await getAvailability(checkEmails, `${batch[0]}T00:00:00`, `${batch[batch.length - 1]}T23:59:59`);
+      avail = await getAvailability(checkEmails, `${batch[0]}T00:00:00`, `${batch[batch.length - 1]}T23:59:59`, { allowUnknown: true });
     } catch (e) { avail = null; }
     if (avail && avail.__errors) avail.__errors.forEach(e => unknown.add(e));
     for (const date of batch) {
@@ -2096,7 +2071,7 @@ NEVER say "${T.instr.noRecurring}" — smart_schedule HAS recurrence param, alwa
         // ---- SINGLE MEETING ----
         const dayStart = `${date}T00:00:00`;
         const dayEnd = `${date}T23:59:59`;
-        const avail = await getAvailability(checkEmails, dayStart, dayEnd);
+        const avail = await getAvailability(checkEmails, dayStart, dayEnd, { allowUnknown: true });
         if (avail.__errors && avail.__errors.length) return { content: [{ type: "text", text: unknownMsg(avail.__errors) }] };
         const requestedSlot = { start: startISO_Iran, end: endISO_Iran };
         const busyPeople = checkEmails.filter(email => isBusy(requestedSlot, avail[email] || []));
